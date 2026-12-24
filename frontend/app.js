@@ -9,7 +9,7 @@
 // Base URL of the AWS Lambda Function URL (keep the trailing slash).
 const API_BASE_URL = "https://uhnuaxa2doqfcn62b4aookph2y0sgriq.lambda-url.ap-south-1.on.aws/";
 // Fill this in with your Google Cloud OAuth 2.0 Web Client ID.
-const GOOGLE_CLIENT_ID = "REPLACE_WITH_GOOGLE_CLIENT_ID.apps.googleusercontent.com";
+const GOOGLE_CLIENT_ID = "324389491817-qki988ug2tfeii3jimibthcmk52dsl7u.apps.googleusercontent.com";
 // Must exactly match an entry in ALLOWED_REDIRECT_URIS on the Lambda.
 const OAUTH_REDIRECT_URI = window.location.origin + window.location.pathname;
 // Optional local-development flag (no backend bypass; kept for tooling parity).
