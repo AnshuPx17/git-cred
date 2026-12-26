@@ -26,35 +26,13 @@
 
     <!-- Persistent single-row header -->
     <header class="site-header" id="siteHeader">
-      <a class="brand" href="#" id="brandHome" aria-label="git-cred home">
+      <a class="brand" href="#/" id="brandHome" aria-label="git-cred home">
         <span class="logo-mark" aria-hidden="true">
           <span class="logo-ring"></span>
           <span class="logo-bar"></span>
         </span>
         <span class="brand-name">GIT-CRED</span>
       </a>
-
-      <form class="search-form" id="headerSearchForm" role="search" autocomplete="off">
-        <input
-          type="text"
-          id="headerSearchInput"
-          placeholder="Inspect GC- Credential ID..."
-          aria-label="Inspect GC- credential ID"
-          spellcheck="false"
-        />
-        <button type="submit" class="search-btn" aria-label="Inspect credential">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="11" cy="11" r="7"></circle>
-            <line x1="16.5" y1="16.5" x2="21" y2="21"></line>
-          </svg>
-        </button>
-      </form>
-
-      <nav class="site-nav" aria-label="Primary navigation">
-        <button type="button" class="nav-link" data-nav-role="student">STUDENT</button>
-        <button type="button" class="nav-link" data-nav-role="recruiter">RECRUITER</button>
-        <button type="button" class="nav-link" data-nav-scroll="howItWorks">HOW IT WORKS</button>
-      </nav>
 
       <div class="header-actions">
         <button type="button" class="ghost-btn" id="adminSignInBtn">Sign in as Admin</button>
@@ -86,33 +64,6 @@
           </p>
           <div class="hero-cta">
             <button type="button" class="pill-btn" id="getStartedBtn">GET STARTED</button>
-            <button type="button" class="glass-pill-btn" id="previewProofBtn" aria-expanded="false" aria-controls="previewProof">PREVIEW PROOF</button>
-          </div>
-        </div>
-
-        <!-- Floating layered credential preview card -->
-        <div class="preview-showcase" id="previewProof" hidden>
-          <div class="preview-card glass-z3 tilt-3d" id="previewCard" data-tilt>
-            <div class="preview-top">
-              <span class="pill id">GC-7F3A9C2D</span>
-              <span class="preview-state">VERIFIED PROOF</span>
-            </div>
-            <h3 class="preview-title">feat: add PKCE OAuth flow</h3>
-            <p class="preview-repo">acme/platform · PR #482 · @aaruni</p>
-            <div class="preview-layers">
-              <div class="preview-chip" style="--z: 28px;">
-                <span>SHA-256 DIFF FINGERPRINT</span>
-                <code>a91f4c2e…c04e</code>
-              </div>
-              <div class="preview-chip" style="--z: 46px;">
-                <span>COMMIT ATTRIBUTION</span>
-                <strong>@aaruni · 100% · 2 GPG signed</strong>
-              </div>
-              <div class="preview-chip" style="--z: 64px;">
-                <span>VERIFIED SKILL</span>
-                <strong>OAuth 2.0 · PKCE · Python</strong>
-              </div>
-            </div>
           </div>
         </div>
 

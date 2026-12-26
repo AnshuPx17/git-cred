@@ -47,6 +47,7 @@ const state = {
 let reduceMotion = false;
 let toastTimer = null;
 let adminSearchTimer = null;
+let routeSeq = 0;
 
 /* -------------------------------- Helpers -------------------------------- */
 
@@ -100,6 +101,27 @@ function formatDateTime(value) {
     year: "numeric", month: "short", day: "2-digit",
     hour: "2-digit", minute: "2-digit", second: "2-digit",
   });
+}
+
+function formatDateTimeShort(value) {
+  if (!value) return "—";
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return String(value);
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    }).format(d);
+  } catch (err) {
+    try {
+      return d.toLocaleString();
+    } catch (err2) {
+      return String(value);
+    }
+  }
 }
 
 function scoreVar(score) {
@@ -352,13 +374,13 @@ function handleSessionRevoked(data) {
   };
   showLoading(false);
   renderAuthView();
+  try { window.history.replaceState(null, "", "#/auth/student"); lastRouteKey = "#/auth/student"; } catch (err) { /* ignore */ }
 }
 
 async function loadMeAndResume() {
   try {
     const data = await apiFetch("/auth/me");
     applySession(state.token, data.user, data.active_portal);
-    showWorkspace();
     return true;
   } catch (err) {
     if (err.code !== "SESSION_REVOKED") {
@@ -377,7 +399,7 @@ async function signOut() {
     }
   }
   clearSession();
-  showLanding();
+  showLanding({ replaceHash: true });
   showToast("Signed out.", "info");
 }
 
@@ -431,7 +453,7 @@ function initFluidBackground() {
 
 function attachTiltSurfaces(root) {
   const scope = root || document;
-  const els = scope.querySelectorAll("[data-tilt], .portal-card, .auth-card, .panel, .preview-card");
+  const els = scope.querySelectorAll("[data-tilt], .portal-card, .auth-card, .panel");
   els.forEach((el) => {
     if (el.dataset.tiltBound === "1") return;
     el.dataset.tiltBound = "1";
@@ -471,15 +493,245 @@ function setView(viewName) {
   if (workspace) workspace.hidden = viewName !== "workspace";
 }
 
+/* ----------------------------- Hash routing ------------------------------ */
+
+let applyingRoute = false;
+let lastRouteKey = "";
+let pendingSelfHash = "";
+
+function currentRoute() {
+  if (!state.user || state.view !== "workspace") {
+    if (state.view === "auth") return "#/auth/" + (state.authRole || "student");
+    return "#/";
+  }
+  if (state.currentCredential && state.currentCredential["auth-id"]) {
+    return "#/proof/" + encodeURIComponent(state.currentCredential["auth-id"]);
+  }
+  const portal = state.activePortal;
+  if (portal === "student") {
+    const tab = state.workspaceTab.student || "generate";
+    if (tab === "mine") return "#/student/credentials";
+    if (tab === "inspect") return "#/student/inspect";
+    return "#/student/generate";
+  }
+  if (portal === "recruiter") {
+    return state.workspaceTab.recruiter === "saved" ? "#/recruiter/saved" : "#/recruiter";
+  }
+  const atab = state.workspaceTab.admin || "users";
+  if (atab === "logs") return "#/admin/logs";
+  return "#/admin";
+}
+
+function syncRoute(options) {
+  const opts = options || {};
+  if (applyingRoute) return;
+  const route = currentRoute();
+  if (route === lastRouteKey) return;
+  lastRouteKey = route;
+  try {
+    if (opts.replace) {
+      window.history.replaceState(null, "", route);
+    } else if (window.location.hash !== route) {
+      pendingSelfHash = route;
+      window.location.hash = route;
+    }
+  } catch (err) {
+    /* ignore history failures */
+  }
+}
+
+function parseRoute(hash) {
+  const raw = String(hash || "").replace(/^#/, "");
+  if (!raw || raw === "/") return { name: "landing" };
+  if (raw.indexOf("id=") === 0) {
+    let legacyId = "";
+    try { legacyId = decodeURIComponent(raw.slice(3)).trim(); } catch (err) { legacyId = raw.slice(3).trim(); }
+    return legacyId ? { name: "proof", id: legacyId } : null;
+  }
+  const parts = raw.split("/").filter(Boolean).map((p) => {
+    try { return decodeURIComponent(p); } catch (err) { return p; }
+  });
+  if (!parts.length) return { name: "landing" };
+  const head = parts[0].toLowerCase();
+  if (head === "auth" && parts[1]) {
+    const role = parts[1].toLowerCase();
+    if (["student", "recruiter", "admin"].indexOf(role) !== -1) return { name: "auth", role };
+    return null;
+  }
+  if (head === "student") {
+    const tab = (parts[1] || "generate").toLowerCase();
+    if (tab === "generate" || tab === "credentials") return { name: "student", tab: tab === "credentials" ? "mine" : "generate" };
+    if (tab === "inspect") return { name: "student", tab: "inspect" };
+    if (tab === "mine") return { name: "student", tab: "mine" };
+    return null;
+  }
+  if (head === "recruiter") {
+    const tab = (parts[1] || "inspect").toLowerCase();
+    if (tab === "saved") return { name: "recruiter", tab: "saved" };
+    if (tab === "inspect" || tab === "") return { name: "recruiter", tab: "inspect" };
+    return null;
+  }
+  if (head === "admin") {
+    const tab = (parts[1] || "users").toLowerCase();
+    if (tab === "logs") return { name: "admin", tab: "logs" };
+    if (tab === "users" || tab === "") return { name: "admin", tab: "users" };
+    return null;
+  }
+  if (head === "proof" && parts[1]) return { name: "proof", id: parts[1] };
+  if (head === "id" && parts[1]) return { name: "proof", id: parts[1] };
+  return null;
+}
+
+function fallbackRouteForUser() {
+  if (!state.user) return { name: "landing" };
+  if (state.user.role === "student") return { name: "student", tab: "generate" };
+  if (state.user.role === "recruiter") return { name: "recruiter", tab: "inspect" };
+  const portal = state.activePortal || "admin";
+  if (portal === "student") return { name: "student", tab: "generate" };
+  if (portal === "recruiter") return { name: "recruiter", tab: "inspect" };
+  return { name: "admin", tab: "users" };
+}
+
+function workspaceNeedsRender() {
+  const ws = $("viewWorkspace");
+  return !ws || ws.hidden || state.view !== "workspace" || !ws.firstElementChild;
+}
+
+async function applyRoute(route) {
+  const seq = ++routeSeq;
+  applyingRoute = true;
+  try {
+    if (!route) route = fallbackRouteForUser();
+
+    if (route.name === "landing") {
+      state.currentCredential = null;
+      showLanding({ skipRoute: true });
+      return;
+    }
+
+    if (route.name === "auth") {
+      state.currentCredential = null;
+      if (state.user && state.token) {
+        // Already authenticated — send the user to their workspace.
+        showWorkspace({ skipRoute: true });
+        if (state.activePortal !== "admin") {
+          // Keep the hash aligned with the non-admin portal.
+          return applyRoute(fallbackRouteForUser());
+        }
+      } else {
+        openAuth(route.role, "login", "", null, { skipRoute: true });
+      }
+      return;
+    }
+
+    // Protected workspace routes
+    if (!state.user || !state.token) {
+      const role = route.name === "recruiter" ? "recruiter" : (route.name === "admin" ? "admin" : "student");
+      openAuth(role, "login", "", null, { skipRoute: true });
+      return;
+    }
+
+    if (route.name === "proof") {
+      if (workspaceNeedsRender()) showWorkspace({ skipRoute: true });
+      if (state.activePortal === "admin") {
+        const ok = await switchPortal("student", { silent: true, skipRoute: true });
+        if (!ok || seq !== routeSeq) return;
+      }
+      if (state.activePortal === "student") {
+        state.workspaceTab.student = "inspect";
+        renderStudentTab("inspect", { skipRoute: true });
+      } else if (state.activePortal === "recruiter") {
+        state.workspaceTab.recruiter = "inspect";
+        renderRecruiterTab("inspect", { skipRoute: true });
+      }
+      const inspectInput = $("inspectInput");
+      if (inspectInput) inspectInput.value = route.id;
+      const cred = await inspectCredential(route.id, { skipRoute: true });
+      if (cred && seq === routeSeq) {
+        const inspectInput2 = $("inspectInput");
+        if (inspectInput2) inspectInput2.value = route.id;
+      }
+      return;
+    }
+
+    const role = state.user.role;
+    if (route.name === "student" && role !== "student" && role !== "admin") {
+      return applyRoute(fallbackRouteForUser());
+    }
+    if (route.name === "recruiter" && role !== "recruiter" && role !== "admin") {
+      return applyRoute(fallbackRouteForUser());
+    }
+    if (route.name === "admin" && role !== "admin") {
+      return applyRoute(fallbackRouteForUser());
+    }
+
+    if (route.name === "student" && state.activePortal !== "student") {
+      const ok = await switchPortal("student", { silent: true, skipRoute: true });
+      if (!ok || seq !== routeSeq) return;
+    } else if (route.name === "recruiter" && state.activePortal !== "recruiter") {
+      const ok = await switchPortal("recruiter", { silent: true, skipRoute: true });
+      if (!ok || seq !== routeSeq) return;
+    } else if (route.name === "admin" && state.activePortal !== "admin") {
+      const ok = await switchPortal("admin", { silent: true, skipRoute: true });
+      if (!ok || seq !== routeSeq) return;
+    }
+
+    state.currentCredential = null;
+    if (route.name === "student") state.workspaceTab.student = route.tab;
+    else if (route.name === "recruiter") state.workspaceTab.recruiter = route.tab;
+    else if (route.name === "admin") state.workspaceTab.admin = route.tab;
+    if (workspaceNeedsRender()) {
+      showWorkspace({ skipRoute: true });
+    } else {
+      renderWorkspace({ skipRoute: true });
+    }
+  } finally {
+    applyingRoute = false;
+  }
+}
+
+async function handleHashChange() {
+  const hash = window.location.hash || "#/";
+  const normalized = hash === "#" ? "#/" : hash;
+  // Ignore the hashchange fired by our own syncRoute() update.
+  if ((pendingSelfHash && normalized === pendingSelfHash) || normalized === lastRouteKey) {
+    pendingSelfHash = "";
+    return;
+  }
+  pendingSelfHash = "";
+  lastRouteKey = normalized;
+  let route = parseRoute(hash);
+  let unknown = !route;
+  if (!route && normalized.indexOf("#id=") === 0) {
+    let legacyId = "";
+    try { legacyId = decodeURIComponent(normalized.slice(4)).trim(); } catch (err) { legacyId = normalized.slice(4).trim(); }
+    if (legacyId) {
+      route = { name: "proof", id: legacyId };
+      unknown = false;
+    }
+  }
+  await applyRoute(route);
+  // If another navigation started while this one awaited, don't clobber it.
+  const nowHash = window.location.hash || "#/";
+  const nowNormalized = nowHash === "#" ? "#/" : nowHash;
+  if (nowNormalized !== normalized) return;
+  const canonical = currentRoute();
+  if ((unknown || canonical !== normalized) && canonical && window.location.hash !== canonical) {
+    try {
+      window.history.replaceState(null, "", canonical);
+      lastRouteKey = canonical;
+    } catch (err) {
+      /* ignore */
+    }
+  }
+}
+
 function renderHeader() {
   const loggedIn = !!state.user;
   const adminBtn = $("adminSignInBtn");
   const cluster = $("userCluster");
   if (adminBtn) adminBtn.hidden = loggedIn;
   if (cluster) cluster.hidden = !loggedIn;
-  document.querySelectorAll(".nav-link[data-nav-role]").forEach((btn) => {
-    btn.classList.toggle("active", loggedIn && state.view === "workspace" && btn.dataset.navRole === state.activePortal);
-  });
   if (!loggedIn) return;
 
   const u = state.user;
@@ -514,24 +766,21 @@ function renderHeader() {
   }
 }
 
-function showLanding() {
+function showLanding(options = {}) {
+  const opts = options || {};
   document.body.classList.remove("in-workspace");
   setView("landing");
   renderHeader();
   attachTiltSurfaces($("viewLanding"));
-  const previewBtn = $("previewProofBtn");
-  const preview = $("previewProof");
-  if (preview && previewBtn) {
-    preview.hidden = true;
-    previewBtn.setAttribute("aria-expanded", "false");
-  }
+  if (!opts.skipRoute) syncRoute({ replace: !!opts.replaceHash });
 }
 
-function openAuth(role, mode, message, type) {
+function openAuth(role, mode, message, type, options = {}) {
+  const opts = options || {};
   state.authRole = role;
   state.authMode = (role === "admin") ? "login" : (mode || "login");
   state.authNotice = message ? { message, code: "", type: type || "error" } : null;
-  renderAuthView();
+  renderAuthView(opts);
 }
 
 function showAuthNotice(code, message, type) {
@@ -619,7 +868,8 @@ function setupGoogleButton() {
   });
 }
 
-function renderAuthView() {
+function renderAuthView(options = {}) {
+  const opts = options || {};
   const role = state.authRole || "student";
   const mode = role === "admin" ? "login" : (state.authMode || "login");
   state.authMode = mode;
@@ -682,6 +932,7 @@ function renderAuthView() {
 
   renderAuthNotice();
   setupGoogleButton();
+  if (!opts.skipRoute) syncRoute();
 }
 
 function setAuthBusy(isBusy) {
@@ -720,6 +971,21 @@ function currentCompanyValue() {
   return input ? input.value.trim() : (state.authCompany || "");
 }
 
+async function enterAfterLogin(preferredHash) {
+  let hash = window.location.hash || "";
+  if ((!hash || hash === "#/" || hash === "#") && preferredHash) hash = preferredHash;
+  const intended = parseRoute(hash);
+  if (intended && intended.name !== "landing" && intended.name !== "auth") {
+    await applyRoute(intended);
+    const canonical = currentRoute();
+    if (canonical && window.location.hash !== canonical) {
+      try { window.history.replaceState(null, "", canonical); lastRouteKey = canonical; } catch (err) { /* ignore */ }
+    }
+  } else {
+    showWorkspace();
+  }
+}
+
 async function exchangeGoogleCredential(credential) {
   const role = state.authRole;
   const mode = state.authMode;
@@ -731,7 +997,7 @@ async function exchangeGoogleCredential(credential) {
       body: { credential, role_intent: role, mode, company },
     });
     applySession(data.token, data.user, data.active_portal);
-    showWorkspace();
+    await enterAfterLogin();
   } catch (err) {
     handleAuthFailure(err, role, mode);
   }
@@ -753,7 +1019,7 @@ async function startGitHubAuth() {
   try {
     const verifier = randomVerifier();
     const challenge = await pkceChallenge(verifier);
-    sessionStorage.setItem(PKCE_STORAGE_KEY, JSON.stringify({ verifier, role, mode }));
+    sessionStorage.setItem(PKCE_STORAGE_KEY, JSON.stringify({ verifier, role, mode, returnHash: window.location.hash || "" }));
     const data = await apiFetch("/auth/github/start", {
       method: "POST",
       body: {
@@ -783,12 +1049,14 @@ function cleanOAuthQuery() {
 async function finishGitHubCallback(code, oauthState) {
   let verifier = "";
   let savedRole = "student";
+  let returnHash = "";
   try {
     const raw = sessionStorage.getItem(PKCE_STORAGE_KEY);
     if (raw) {
       const saved = JSON.parse(raw);
       verifier = saved.verifier || "";
       savedRole = saved.role || "student";
+      returnHash = saved.returnHash || "";
     }
   } catch (err) {
     /* ignore malformed */
@@ -802,7 +1070,7 @@ async function finishGitHubCallback(code, oauthState) {
     });
     showLoading(false);
     applySession(data.token, data.user, data.active_portal);
-    showWorkspace();
+    await enterAfterLogin(returnHash);
   } catch (err) {
     showLoading(false);
     if (["ROLE_MISMATCH", "ACCOUNT_NOT_FOUND", "ADMIN_UNAUTHORIZED"].indexOf(err.code) !== -1) {
@@ -820,7 +1088,8 @@ async function finishGitHubCallback(code, oauthState) {
 
 /* ----------------------------- Workspaces -------------------------------- */
 
-function showWorkspace() {
+function showWorkspace(options = {}) {
+  const opts = options || {};
   if (!state.user) {
     showLanding();
     return;
@@ -828,10 +1097,11 @@ function showWorkspace() {
   document.body.classList.add("in-workspace");
   setView("workspace");
   renderHeader();
-  renderWorkspace();
+  renderWorkspace(opts);
 }
 
-function renderWorkspace() {
+function renderWorkspace(options = {}) {
+  const opts = options || {};
   if (!state.user) return;
   const role = state.user.role;
   let portal = state.activePortal;
@@ -843,6 +1113,7 @@ function renderWorkspace() {
   else if (portal === "recruiter") renderRecruiterWorkspace();
   else renderAdminWorkspace();
   renderHeader();
+  if (!opts.skipRoute) syncRoute();
 }
 
 async function switchPortal(portal, options = {}) {
@@ -851,7 +1122,7 @@ async function switchPortal(portal, options = {}) {
     const data = await apiFetch("/auth/switch-portal", { method: "POST", body: { portal } });
     applySession(data.token, data.user, data.active_portal);
     renderHeader();
-    renderWorkspace();
+    renderWorkspace({ skipRoute: !!opts.skipRoute });
     if (!opts.silent) showToast("Switched to " + cap(portal) + " portal.", "ok");
     return true;
   } catch (err) {
@@ -903,7 +1174,8 @@ function hideCredentialPanel() {
   state.currentCredential = null;
 }
 
-function renderStudentTab(tab) {
+function renderStudentTab(tab, options = {}) {
+  const opts = options || {};
   state.workspaceTab.student = tab;
   const root = $("viewWorkspace");
   root.querySelectorAll("[data-student-tab]").forEach((btn) => {
@@ -919,11 +1191,11 @@ function renderStudentTab(tab) {
     panel.innerHTML =
       '<div class="panel">' +
         '<div class="section-title">My Credentials</div>' +
-        '<div class="credential-panel" id="credentialPanel" hidden></div>' +
         '<p class="section-sub">Every GC- credential minted by this student account.</p>' +
         '<div id="myCredsList" class="list-wrap"><div class="empty-state">Loading your credentials…</div></div>' +
       '</div>';
     loadStudentCredentials();
+    if (!opts.skipRoute) syncRoute();
     return;
   }
 
@@ -943,6 +1215,7 @@ function renderStudentTab(tab) {
     if (input) input.addEventListener("keydown", (e) => {
       if (e.key === "Enter") inspectCredential(input.value.trim());
     });
+    if (!opts.skipRoute) syncRoute();
     return;
   }
 
@@ -977,6 +1250,7 @@ function renderStudentTab(tab) {
       }
     });
   });
+  if (!opts.skipRoute) syncRoute();
 }
 
 async function analyzePR() {
@@ -999,8 +1273,7 @@ async function analyzePR() {
       state.user.credential_ids = ids;
     }
     showCredentialPanel(data.credential);
-    showToast("Credential " + data.credential["auth-id"] + " generated and sealed in DynamoDB.", "ok");
-  } catch (err) {
+    showToast("Credential " + data.credential["auth-id"] + " generated and sealed in DynamoDB.", "ok");  } catch (err) {
     if (err.code !== "SESSION_REVOKED") showToast(err.message, "error");
   } finally {
     if (btn) {
@@ -1044,7 +1317,7 @@ async function loadStudentCredentials() {
       if (inspectBtn) {
         const id = inspectBtn.dataset.inspectId;
         state.workspaceTab.student = "inspect";
-        renderStudentTab("inspect");
+        renderStudentTab("inspect", { skipRoute: true });
         const input = $("inspectInput");
         if (input) input.value = id;
         inspectCredential(id);
@@ -1097,7 +1370,8 @@ function renderRecruiterWorkspace() {
   renderRecruiterTab(state.workspaceTab.recruiter || "inspect");
 }
 
-function renderRecruiterTab(tab) {
+function renderRecruiterTab(tab, options = {}) {
+  const opts = options || {};
   state.workspaceTab.recruiter = tab;
   const root = $("viewWorkspace");
   root.querySelectorAll("[data-recruiter-tab]").forEach((btn) => {
@@ -1117,6 +1391,7 @@ function renderRecruiterTab(tab) {
         '<div id="savedList" class="list-wrap"><div class="empty-state">Loading shortlist…</div></div>' +
       '</div>';
     loadRecruiterBookmarks();
+    if (!opts.skipRoute) syncRoute();
     return;
   }
 
@@ -1135,6 +1410,7 @@ function renderRecruiterTab(tab) {
   if (input) input.addEventListener("keydown", (e) => {
     if (e.key === "Enter") inspectCredential(input.value.trim());
   });
+  if (!opts.skipRoute) syncRoute();
 }
 
 async function loadRecruiterBookmarks() {
@@ -1238,14 +1514,15 @@ async function deleteBookmark(authId) {
   }
 }
 
-async function inspectCredential(id) {
+async function inspectCredential(id, options = {}) {
+  const opts = options || {};
   if (!id) {
     showToast("Enter a credential ID such as GC-1A2B3C4D.", "error");
     return null;
   }
   try {
     const data = await apiFetch("/", { query: { id } });
-    showCredentialPanel(data.credential);
+    showCredentialPanel(data.credential, { skipRoute: !!opts.skipRoute });
     return data.credential;
   } catch (err) {
     if (err.code !== "SESSION_REVOKED") showToast(err.message, "error");
@@ -1282,7 +1559,7 @@ function showCredentialPanel(cred, options = {}) {
   panel.onclick = handleCredentialClick;
   const sel = panel.querySelector("#diffFileSelect");
   if (sel) sel.onchange = renderSelectedDiff;
-  if (state.activePortal !== "recruiter") renderSelectedDiff();
+  renderSelectedDiff();
   attachTiltSurfaces(panel);
   if (opts.scroll !== false) {
     try {
@@ -1291,6 +1568,7 @@ function showCredentialPanel(cred, options = {}) {
       /* ignore */
     }
   }
+  if (!opts.skipRoute) syncRoute();
 }
 
 function buildCredentialHTML(cred) {
@@ -1417,13 +1695,14 @@ function buildCredentialHTML(cred) {
   const signoffs = (cred.mentor_signoffs && cred.mentor_signoffs.length)
     ? cred.mentor_signoffs
     : ((cred.mentor_signoff && cred.mentor_signoff.verified) ? [cred.mentor_signoff] : []);
+  const showSignoffSection = !state.user || (state.user.role !== "student" && state.activePortal !== "student");
   const signoffHtml = signoffs.length
     ? signoffs.map((s) =>
         '<div class="ev-item tone-ok">' +
           '<div class="ev-obs"><strong>' + escapeHtml(s.mentor_name) + '</strong> (' + escapeHtml(s.mentor_role) + ') — ' +
             '<span class="text-ok">Approved</span></div>' +
           (s.notes ? '<div class="ev-imp">Note: "' + escapeHtml(s.notes) + '"</div>' : '') +
-          '<div class="ev-imp mono">Signed: ' + escapeHtml(s.signed_at) +
+          '<div class="ev-imp mono">Signed: ' + escapeHtml(formatDateTimeShort(s.signed_at)) +
             (s.attestation_hash ? ' • Seal: ' + escapeHtml(s.attestation_hash) : '') + '</div>' +
         '</div>'
       ).join("")
@@ -1480,7 +1759,7 @@ function buildCredentialHTML(cred) {
           '<div class="score-copy">' +
             '<div class="score-kicker">Engineering Audit Summary</div>' +
             '<p id="aiSummary">' + escapeHtml(analysis.summary || "") + '</p>' +
-            '<div id="engineTag">Audit Engine: ' + escapeHtml(analysis.engine || "git-cred") + ' • Issued: ' + escapeHtml(cred.created_at || "-") + '</div>' +
+            '<div id="engineTag">Audit Engine: ' + escapeHtml(analysis.engine || "git-cred") + ' • Issued: ' + escapeHtml(formatDateTimeShort(cred.created_at)) + '</div>' +
           '</div>' +
         '</div>' +
         '<div class="metrics-grid">' + metricsHtml + '</div>' +
@@ -1540,17 +1819,19 @@ function buildCredentialHTML(cred) {
         '<div id="questionsContainer">' + questionsHtml + '</div>' +
       '</div>' +
 
-      '<div class="panel">' +
-        '<div class="section-title">Mentor / Faculty Cryptographic Sign-Off</div>' +
-        '<p class="section-sub">Each sign-off binds the verifier\'s name, role, and timestamp to this PR\'s SHA-256 diff fingerprint.</p>' +
-        '<div id="signoffList" style="margin-bottom: 0.9rem;">' + signoffHtml + '</div>' +
-        '<div class="input-row no-print">' +
-          '<input type="text" id="mentorName" placeholder="Verifier Name (e.g., Prof. A. Sharma)" />' +
-          '<input type="text" id="mentorRole" placeholder="Role (e.g., Faculty Advisor / Tech Lead)" />' +
-          '<input type="text" id="mentorNotes" placeholder="Optional verification note (e.g., Reviewed live demo)" />' +
-          '<button type="button" class="pill-btn" id="signoffBtn" data-cred-action="signoff">Sign Off Proof</button>' +
-        '</div>' +
-      '</div>' +
+      (showSignoffSection
+        ? '<div class="panel">' +
+            '<div class="section-title">Mentor / Faculty Cryptographic Sign-Off</div>' +
+            '<p class="section-sub">Each sign-off binds the verifier\'s name, role, and timestamp to this PR\'s SHA-256 diff fingerprint.</p>' +
+            '<div id="signoffList" style="margin-bottom: 0.9rem;">' + signoffHtml + '</div>' +
+            '<div class="input-row no-print">' +
+              '<input type="text" id="mentorName" placeholder="Verifier Name (e.g., Prof. A. Sharma)" />' +
+              '<input type="text" id="mentorRole" placeholder="Role (e.g., Faculty Advisor / Tech Lead)" />' +
+              '<input type="text" id="mentorNotes" placeholder="Optional verification note (e.g., Reviewed live demo)" />' +
+              '<button type="button" class="pill-btn" id="signoffBtn" data-cred-action="signoff">Sign Off Proof</button>' +
+            '</div>' +
+          '</div>'
+        : '') +
 
       '<div class="panel">' +
         '<div class="section-title">' +
@@ -1689,7 +1970,7 @@ function renderSelectedDiff() {
 
 async function copyShareLink() {
   if (!state.currentCredential) return;
-  const url = window.location.origin + window.location.pathname + "#id=" + encodeURIComponent(state.currentCredential["auth-id"]);
+  const url = window.location.origin + window.location.pathname + "#/proof/" + encodeURIComponent(state.currentCredential["auth-id"]);
   const ok = await copyText(url);
   showToast(ok ? "Shareable Proof URL copied: " + url : "Could not copy share link.", ok ? "ok" : "error");
 }
@@ -1780,7 +2061,8 @@ async function loadAdminOverview() {
   }
 }
 
-function renderAdminTab(tab) {
+function renderAdminTab(tab, options = {}) {
+  const opts = options || {};
   state.workspaceTab.admin = tab;
   const root = $("viewWorkspace");
   root.querySelectorAll("[data-admin-tab]").forEach((btn) => {
@@ -1851,6 +2133,7 @@ function renderAdminTab(tab) {
       }, 350);
     });
     loadAdminLogs();
+    if (!opts.skipRoute) syncRoute();
     return;
   }
 
@@ -1898,6 +2181,7 @@ function renderAdminTab(tab) {
     }, 350);
   });
   loadAdminUsers();
+  if (!opts.skipRoute) syncRoute();
 }
 
 function syncAdminUserFilters() {
@@ -2201,26 +2485,6 @@ function exportAdminLogs() {
 
 /* --------------------------- Shared navigation --------------------------- */
 
-async function handlePortalNav(role) {
-  if (!state.token || !state.user) {
-    openAuth(role, "login");
-    return;
-  }
-  if (state.user.role === "admin") {
-    if (state.view !== "workspace") showWorkspace();
-    if (state.activePortal !== role) await switchPortal(role);
-    return;
-  }
-  if (state.activePortal === role && state.view === "workspace") {
-    renderWorkspace();
-    return;
-  }
-  showToast(
-    "You are signed in as a " + cap(state.user.role) + ". Sign out to use the " + cap(role) + " portal.",
-    "info"
-  );
-}
-
 function handleBrandHome(e) {
   if (e) e.preventDefault();
   if (state.user && state.token) {
@@ -2230,44 +2494,9 @@ function handleBrandHome(e) {
   }
 }
 
-async function handleHeaderSearch(e) {
-  if (e) e.preventDefault();
-  const input = $("headerSearchInput");
-  const id = input ? input.value.trim() : "";
-  if (!id) return;
-  input.blur();
-  if (!state.token || !state.user) {
-    openAuth("student", "login", "Sign in to inspect GC- credentials.", "info");
-    return;
-  }
-  try {
-    if (state.view !== "workspace") showWorkspace();
-    if (state.activePortal === "admin") {
-      const ok = await switchPortal("recruiter", { silent: true });
-      if (!ok) return;
-    }
-    if (state.activePortal === "student") {
-      state.workspaceTab.student = "inspect";
-      renderStudentTab("inspect");
-    } else if (state.activePortal === "recruiter") {
-      state.workspaceTab.recruiter = "inspect";
-      renderRecruiterTab("inspect");
-    }
-    const inspectInput = $("inspectInput");
-    if (inspectInput) inspectInput.value = id;
-    const cred = await inspectCredential(id);
-    if (cred) input.value = "";
-  } catch (err) {
-    if (err.code !== "SESSION_REVOKED") showToast(err.message, "error");
-  }
-}
-
 /* ------------------------------ Event wiring ----------------------------- */
 
 function bindStaticEvents() {
-  const searchForm = $("headerSearchForm");
-  if (searchForm) searchForm.addEventListener("submit", handleHeaderSearch);
-
   const brand = $("brandHome");
   if (brand) brand.addEventListener("click", handleBrandHome);
 
@@ -2276,19 +2505,6 @@ function bindStaticEvents() {
 
   const signOutBtn = $("signOutBtn");
   if (signOutBtn) signOutBtn.addEventListener("click", signOut);
-
-  document.querySelectorAll(".nav-link[data-nav-role]").forEach((btn) => {
-    btn.addEventListener("click", () => handlePortalNav(btn.dataset.navRole));
-  });
-
-  const howLink = document.querySelector('.nav-link[data-nav-scroll="howItWorks"]');
-  if (howLink) howLink.addEventListener("click", () => {
-    if (state.view !== "landing") showLanding();
-    const target = $("howItWorks");
-    if (target) {
-      try { target.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "start" }); } catch (err) { /* ignore */ }
-    }
-  });
 
   document.querySelectorAll("[data-portal-login]").forEach((btn) => {
     btn.addEventListener("click", () => openAuth(btn.dataset.portalLogin, "login"));
@@ -2308,20 +2524,6 @@ function bindStaticEvents() {
       try { cards.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "center" }); } catch (err) { /* ignore */ }
     }
   });
-
-  const previewBtn = $("previewProofBtn");
-  const preview = $("previewProof");
-  if (previewBtn && preview) {
-    previewBtn.addEventListener("click", () => {
-      const willShow = preview.hidden;
-      preview.hidden = !willShow;
-      previewBtn.setAttribute("aria-expanded", String(willShow));
-      if (willShow) {
-        attachTiltSurfaces(preview);
-        try { preview.scrollIntoView({ behavior: reduceMotion ? "auto" : "smooth", block: "center" }); } catch (err) { /* ignore */ }
-      }
-    });
-  }
 
   const authSwitchPortal = $("authSwitchPortal");
   if (authSwitchPortal) authSwitchPortal.addEventListener("click", () => {
@@ -2362,6 +2564,8 @@ function bindStaticEvents() {
   if (companyInput) companyInput.addEventListener("input", () => {
     state.authCompany = companyInput.value;
   });
+
+  window.addEventListener("hashchange", handleHashChange);
 }
 
 /* --------------------------------- Boot ---------------------------------- */
@@ -2373,6 +2577,7 @@ async function boot() {
   initFluidBackground();
   bindStaticEvents();
 
+  // OAuth callback: keep ?code=&state= intact until the exchange finishes.
   const params = new URLSearchParams(window.location.search);
   if (params.has("code") || params.has("state") || params.has("error")) {
     const code = params.get("code") || "";
@@ -2394,15 +2599,21 @@ async function boot() {
     return;
   }
 
-  const hash = window.location.hash || "";
-  const hashMatch = hash.indexOf("#id=") === 0 ? decodeURIComponent(hash.slice(4)).trim() : "";
+  const rawHash = window.location.hash || "";
+  const isLegacyId = rawHash.indexOf("#id=") === 0;
+  const legacyId = isLegacyId ? decodeURIComponent(rawHash.slice(4)).trim() : "";
+  const route = legacyId ? { name: "proof", id: legacyId } : parseRoute(rawHash);
 
   if (state.token) {
     showLoading(true, "Restoring your session…");
     const resumed = await loadMeAndResume();
     showLoading(false);
     if (resumed) {
-      if (hashMatch) inspectCredential(hashMatch);
+      await applyRoute(route);
+      const canonical = currentRoute();
+      if (canonical && window.location.hash !== canonical) {
+        try { window.history.replaceState(null, "", canonical); lastRouteKey = canonical; } catch (err) { /* ignore */ }
+      }
       return;
     }
     if (state.authNotice && state.view === "auth") {
@@ -2411,13 +2622,31 @@ async function boot() {
     }
   }
 
-  if (hashMatch) {
-    openAuth("student", "login", "Sign in to inspect credential " + hashMatch + ".", "info");
-    const inspectInput = $("inspectInput");
-    if (inspectInput) inspectInput.value = "";
+  if (legacyId) {
+    openAuth("student", "login", "Sign in to inspect credential " + legacyId + ".", "info");
+    try {
+      window.history.replaceState(null, "", "#/proof/" + encodeURIComponent(legacyId));
+      lastRouteKey = "#/proof/" + encodeURIComponent(legacyId);
+    } catch (err) { /* ignore */ }
     return;
   }
-  showLanding();
+  if (route && route.name === "auth") {
+    openAuth(route.role, "login");
+    return;
+  }
+  if (route && route.name !== "landing") {
+    const role = route.name === "recruiter" ? "recruiter" : (route.name === "admin" ? "admin" : "student");
+    const notice = route.name === "proof"
+      ? "Sign in to inspect this credential."
+      : "Sign in to continue to " + cap(role) + ".";
+    openAuth(role, "login", notice, "info");
+    return;
+  }
+  showLanding({ skipRoute: true });
+  lastRouteKey = "#/";
+  if (window.location.hash !== "#/" && window.location.hash !== "") {
+    try { window.history.replaceState(null, "", "#/"); } catch (err) { /* ignore */ }
+  }
   attachTiltSurfaces(document);
 }
 
